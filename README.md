@@ -5,8 +5,7 @@ This update may require a `make clean-all` to remove old data and then a `make b
 
 This project provides scaffolding to develop a Canton Network (CN) application for the Global Synchronizer.
 We intend that you clone the repository and incrementally update the solution to match your business operations.
-We assume that you have a Daml Enterprise license to leverage all of this project's features at runtime.
-However, an OSS developer can benefit from this project by understanding how a CN Global Synchronizer application is structured.
+You don't need a license to run it: Canton, Daml and Splice are open source, and all of this project's features work without a Daml Enterprise license.
 
 [Binaries terms and conditions](https://github.com/digital-asset/cn-quickstart/blob/main/terms.md).
 
@@ -27,6 +26,10 @@ You can find Quickstart documentation in the Canton Network documentation portal
 - [FAQ](https://docs.canton.network/appdev/faq)
 - [Observability and Troubleshooting Overview](https://docs.canton.network/appdev/quickstart/observability-and-tracing#observability-and-tracing)
 - [Quickstart Reference](https://docs.canton.network/sdks-tools/reference-projects/cn-quickstart#cn-quickstart)
+- [LocalNet](https://docs.canton.network/sdks-tools/development-tools/localnet): ports, Ledger API authentication and health checks
+- [Version Compatibility Dashboard](https://docs.canton.network/shared/version-compatibility-dashboard): component versions running on DevNet, TestNet and MainNet
+
+AI coding agents: see [AGENTS.md](AGENTS.md), or start from [llms.txt](https://docs.canton.network/llms.txt) or the [docs MCP server](https://docs.canton.network/shared/mcp-server).
 
 ### Technical documentation
 
@@ -65,8 +68,64 @@ $ make shell
 ```
 
 An assistant helps set up deployment when running `make start` for the first time. 
-You can choose to run the application in standard mode or test mode and with or without OAUTH2. 
+You can choose to run the application in standard mode or test mode, with or without OAUTH2, and which backend implementation to run (`java` or `js`).
 You may change this later by running `make setup`.
+
+## Backend implementations
+
+Quickstart ships two interchangeable backend implementations behind the same HTTP API ([quickstart/common/openapi.yaml](quickstart/common/openapi.yaml)). Both listen on `BACKEND_PORT` (default `8080`), share the same env files under [quickstart/docker/backend-service/](quickstart/docker/backend-service/), the same `onboarding` volume, and the same cookie + CSRF auth surface (oauth2 and shared-secret).
+
+| Backend | Stack | Ledger transport | Source |
+|---------|-------|------------------|--------|
+| `java` (default) | JDK 21, Spring Boot 3.4 | gRPC (`canton:3901`) | [quickstart/backend/](quickstart/backend/) |
+| `js` | Node 22, TypeScript, Fastify | JSON Ledger API (`canton:3975`) | [quickstart/backend-js/](quickstart/backend-js/) |
+
+Selection is persisted in `quickstart/.env.local` by `make setup` (which prompts for `BACKEND`). You can also override it per invocation:
+
+```bash
+make build BACKEND=js   # build only the JS backend image
+make start BACKEND=js   # bring up the stack with the JS backend in place of the Java service
+```
+
+Switching backends requires a clean restart so Postgres state and onboarding volumes are recreated:
+
+```bash
+make clean-all && make start BACKEND=js
+```
+
+`make build-daml` runs only the codegen the active backend consumes — `:daml:tsCodegen` (TypeScript bindings under [quickstart/backend-js/generated/](quickstart/backend-js/generated/)) for `BACKEND=js`, and `:daml:codeGen` + `distTar` (Java bindings) otherwise. The JS Compose override at [quickstart/docker/backend-js/compose.yaml](quickstart/docker/backend-js/compose.yaml) uses Docker Compose `!reset` / `!override` directives, so **Docker Compose v2.24 or newer is required** when running with `BACKEND=js`.
+
+## LocalNet only
+
+If you only need a running network, for example to deploy and test your own Daml code, start LocalNet without the Quickstart application.
+This needs only Docker: no `make setup`, no `make build`, and no Nix, JDK or Node.js.
+
+```bash
+$ cd quickstart
+
+# Start the super validator with the synchronizer, plus the App Provider and App User validators
+$ make start-localnet
+
+# Show container status
+$ make status-localnet
+
+# Stop LocalNet and keep its data, or stop it and remove its data
+$ make stop-localnet
+$ make clean-localnet
+```
+
+Each validator's JSON Ledger API is at `http://localhost:<prefix>975`: `2975` for the App User, `3975` for the App Provider and `4975` for the Super Validator.
+Requests need a JWT signed with HS256 and the secret `unsafe`, with audience `https://canton.network.global` and subject `ledger-api-user`.
+See [LocalNet](https://docs.canton.network/sdks-tools/development-tools/localnet) for health checks, a token example, and how to change ports that are already in use, for example `DB_PORT` if PostgreSQL already runs on port 5432.
+
+Don't run `make start-localnet` and `make start` at the same time: both use the same ports.
+
+### Versions
+
+`quickstart/.env` pins the versions this project builds and runs with: `SPLICE_VERSION` sets the LocalNet images, and `DAML_RUNTIME_VERSION` sets the Daml libraries the Java backend builds against.
+The Daml projects set the same SDK version in their `daml.yaml` files.
+They can lag the versions running on DevNet, TestNet and MainNet.
+Before you deploy to a shared network, check the [Version Compatibility Dashboard](https://docs.canton.network/shared/version-compatibility-dashboard).
 
 ## Debugging TL;DR
 
@@ -75,7 +134,7 @@ If a container fails to start, there are a few things to try:
 - Ensure Docker Compose is configured to allocate enough memory. The recommended minimum total memory is 8 GB.
 - Start fresh with `make clean-all` and then manually delete all Docker images and volumes.
 
-**Note**: The CN Quickstart uses Java SDK version `Eclipse Temurin JDK version 21` which runs within the Docker container.  This information is specified in `quickstart/compose.yaml` and `.env`.
+**Note**: When running the default Java backend (`BACKEND=java`), the CN Quickstart uses Java SDK version `Eclipse Temurin JDK version 21` inside the Docker container. This information is specified in `quickstart/compose.yaml` and `.env`. The Node.js backend (`BACKEND=js`) uses the Node 22 image defined in [quickstart/docker/backend-js/Dockerfile](quickstart/docker/backend-js/Dockerfile).
 
 If you need assistance, please follow these directions to gather the log information needed for debugging:
 1. `make setup`             # optional
@@ -92,7 +151,7 @@ Read the [FAQ Make target reference](https://docs.canton.network/appdev/quicksta
 
 ## Topology
 
-Quickstart is built on top of https://github.com/hyperledger-labs/splice/tree/main/cluster/compose/localnet. Check [documentation](https://docs.sync.global/app_dev/testing/localnet.html) for more information about Splice LocalNet.
+Quickstart is built on top of https://github.com/hyperledger-labs/splice/tree/main/cluster/compose/localnet. Check the [LocalNet documentation](https://docs.canton.network/sdks-tools/development-tools/localnet) for more information about Splice LocalNet.
 
 This diagram summarizes the relationship of services that are started as part of `make start`. The `canton` and `splice` services are configured to serve multiple logically separate components (each component represented with a box in the diagram) from a single container to reduce resource consumption. Similarly the `postgres` service contains multiple databases required by Quickstart services. One `nginx` service is used as proxy for all Quickstart services that needs one except for `keycloak` that has its own `nginx-keycloak` as it needs to be ready before other services start. The focus of `Canton Network Quickstart` is to provide a development environment for App Providers.
 
@@ -216,6 +275,8 @@ working_dir: /app
 
 This configuration demonstrates how the `backend-service` relies on the Quickstart-provided infrastructure. Quickstart automates much of the local environment setup for LocalNet, allowing you to prioritize application development. As you progress toward deployment and explore cloud orchestration, a deeper grasp of service configuration is invaluable. For now, consider these services a ready-to-use infrastructure foundation.
 
+> **Note**: the YAML above is the resolved configuration for the default Java backend. When running with `BACKEND=js`, the same `make compose-config` command produces a Node.js variant: the `image` is the `backend-js` Node 22 image, `LEDGER_PORT` is `3975` (the JSON Ledger API port instead of the gRPC port `3901`), and the bind mount sources from [quickstart/backend-js/](quickstart/backend-js/) instead of `backend/build/distributions/backend.tar`. All other fields (env files, onboarding volume, `BACKEND_PORT`, dependencies on `pqs-app-provider` and `splice-onboarding`) are identical.
+
 Then explore `register-app-user-tenant`, the service that registers AppUser tenants to the `backend-service`. This allows end users from the AppUser organization to log in and quickly start the web UI. That, in turn, ties the AppUser Identity Provider to the AppUser primary party ID. If the end user is logged in through this Identity Provider, the user can then act as the AppUser primary party. The `register-app-user-tenant` service utilizes functionality provided by the `splice-onboarding` module to make the task as simple as possible.
 
 This step can also be performed manually through the web UI if you log in to Quickstart as `app-provider` and navigate to the tenants tab. At that tab, you can also see a list of registered tenants and verify that the `AppUser` tenant was automatically pre-registered for you by `register-app-user-tenant`.
@@ -262,8 +323,8 @@ The `AppUser` organization is registered on the Quickstart startup by calling th
 
 | Service | Port | Description |
 |---------|------|-------------|
-| Backend Service | 8080 | Spring Boot backend for Licensing workflow |
-| Backend Debug (JVM) | 5005 | Remote JVM debugging (when `DEBUG_ENABLED=true`) |
+| Backend Service | 8080 | Spring Boot (Java) **or** Fastify (Node.js, `BACKEND=js`) backend for the Licensing workflow |
+| Backend Debug (JVM) | 5005 | Remote JVM debugging — Java backend only, when `DEBUG_ENABLED=true` |
 
 ## Canton Participant Ledger API
 
@@ -504,10 +565,10 @@ Run:
 ```bash
 make restart-backend
 ```
-This target restarts the backend, handles dependent services (e.g., register-app-user-tenant), and rebuilds the service if needed.
+This target restarts the backend, handles dependent services (e.g., register-app-user-tenant), and rebuilds the service if needed. It works for both backends — it rebuilds and recreates whichever implementation the active `BACKEND` value (set in `.env.local` by `make setup`, or overridden per command) selects.
 
 #### Debug backend service
-Enable remote JVM debugging by setting:
+Remote debugging via `DEBUG_ENABLED=true` is **Java-backend only**. Enable remote JVM debugging by setting:
 ```bash
 export DEBUG_ENABLED=true
 make restart-backend
@@ -520,6 +581,8 @@ Configure your IDE (IntelliJ, VS Code) to attach to port 5005 for step-through d
 
 Example in IntelliJ Idea
 ![remote-debug-settings](sdk/docs/images/remote-debug-settings.png)
+
+The Node.js backend (`BACKEND=js`) does not expose a Node inspector by default; `DEBUG_ENABLED=true` is a no-op in JS mode. To attach a Node debugger, run the JS backend locally outside Docker (`cd quickstart/backend-js && npm install && node --inspect=0.0.0.0:9229 ...`) or extend [quickstart/docker/backend-js/start.sh](quickstart/docker/backend-js/start.sh) to pass `--inspect` and publish port 9229 from [quickstart/docker/backend-js/compose.yaml](quickstart/docker/backend-js/compose.yaml).
 
 ### Viewing logs
 For interactive local log inspection we recommend lnav (https://lnav.org/). Install the Canton log format and use it to view ``*.clog`` files. Example Canton lnav format definition:

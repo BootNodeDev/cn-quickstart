@@ -104,6 +104,13 @@ endif
 ############################################################################
 ####  backend-service
 ############################################################################
+# Backend implementation selector. Set via `make setup`; java (default) or js.
+# Override per-invocation with `make <target> BACKEND=js` if needed.
+BACKEND ?= java
+ifeq ($(BACKEND),js)
+  DOCKER_COMPOSE_FILES += -f ./docker/backend-js/compose.yaml
+endif
+
 ifeq ($(RESOURCE_CONSTRAINTS_ENABLED),true)
   RESOURCE_CONSTRAINT_CONFIG += -f ./docker/backend-service/resource-constraints.yaml
 endif
@@ -158,12 +165,27 @@ build-frontend: ## Build the frontend application
 	cd frontend && npm install && npm run build
 
 .PHONY: build-backend
-build-backend: ## Build the backend service
-	./gradlew :backend:build
+build-backend: ## Build the backend service (Java by default; Node when BACKEND=js)
+ifeq ($(BACKEND),js)
+	$(MAKE) build-backend-js
+else
+	./gradlew :backend:build -x :daml:tsCodegen
+endif
 
+.PHONY: build-backend-js
+build-backend-js: docker-available build-daml ## Build the JS backend Docker image
+	$(call docker-compose, build backend-service)
+
+# Skip the codegen the active backend doesn't consume. distTar produces backend.tar for the
+# Java image; the JS image doesn't consume it, and including it in the JS path would
+# transitively re-pull :daml:codeGen via :backend:compileJava.
 .PHONY: build-daml
 build-daml: ## Build the Daml model
-	./gradlew :daml:build distTar
+ifeq ($(BACKEND),js)
+	./gradlew :daml:build -x :daml:codeGen
+else
+	./gradlew :daml:build distTar -x :daml:tsCodegen
+endif
 
 .PHONY: docker-available
 docker-available: ## Check if Docker CLI exists and is running
@@ -267,6 +289,35 @@ stop-application: docker-available ## Stop the application, leaving observabilit
 
 .PHONY: restart
 restart: stop start ## Restart the application
+
+# LocalNet only: the Splice LocalNet network without the QuickStart application.
+# Needs only Docker: no `make setup`, no `make build`, no JDK or Node.js.
+# Don't run it at the same time as `make start`; both bind the same ports.
+# RESOURCE_CONSTRAINT_CONFIG also lists application modules, so use LocalNet's file only.
+ifeq ($(RESOURCE_CONSTRAINTS_ENABLED),true)
+  LOCALNET_ONLY_RESOURCE_CONSTRAINTS := -f ${LOCALNET_DIR}/resource-constraints.yaml
+endif
+LOCALNET_ONLY_COMPOSE = docker compose \
+	--env-file ${LOCALNET_DIR}/compose.env \
+	--env-file ${LOCALNET_DIR}/env/common.env \
+	-f ${LOCALNET_DIR}/compose.yaml $(LOCALNET_ONLY_RESOURCE_CONSTRAINTS) \
+	--profile sv --profile app-provider --profile app-user
+
+.PHONY: start-localnet
+start-localnet: docker-available ## Start only Splice LocalNet, without building or starting the application
+	$(LOCALNET_ONLY_COMPOSE) up -d
+
+.PHONY: stop-localnet
+stop-localnet: docker-available ## Stop LocalNet started with start-localnet, keeping its data
+	$(LOCALNET_ONLY_COMPOSE) down
+
+.PHONY: clean-localnet
+clean-localnet: docker-available ## Stop LocalNet started with start-localnet and remove its data
+	$(LOCALNET_ONLY_COMPOSE) down -v
+
+.PHONY: status-localnet
+status-localnet: docker-available ## Show status of LocalNet started with start-localnet
+	$(LOCALNET_ONLY_COMPOSE) ps
 
 # Utility targets
 .PHONY: status
@@ -417,7 +468,7 @@ ifeq ($(CI),true)
 ci-create-env-local:
 	echo "OBSERVABILITY_ENABLED=true" > .env.local
 	echo "AUTH_MODE=oauth2" >> .env.local
-	echo "PARTY_HINT=quickstart-circleci-1" >> .env.local
+	echo "PARTY_HINT=quickstart-ci-1" >> .env.local
 	echo "TEST_MODE=on" >> .env.local
 
 # Install playwright dependencies in CI/CD
